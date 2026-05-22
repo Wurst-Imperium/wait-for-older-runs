@@ -1,0 +1,59 @@
+name: Wait For Older Runs
+description: Wait until older in-progress runs of the current workflow have finished.
+
+runs:
+  using: composite
+  steps:
+  - name: Wait for older runs
+    shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_NUMBER: ${{ github.run_number }}
+    run: |
+      workflow=${GITHUB_WORKFLOW_REF#*/.github/workflows/}
+      workflow=${workflow%@*}
+
+      if [ -z "$workflow" ]; then
+        echo "Could not determine current workflow file from GITHUB_WORKFLOW_REF." >&2
+        exit 1
+      fi
+
+      gh_api() {
+        local attempt output delay
+
+        for attempt in {1..6}; do
+          if output=$(gh api "$@" 2>&1); then
+            printf '%s\n' "$output"
+            return 0
+          fi
+
+          echo "$output" >&2
+          [ "$attempt" = 6 ] && return 1
+          delay=$((5 * 2 ** (attempt - 1)))
+          echo "gh api failed ($attempt/6); retrying in ${delay}s." >&2
+          sleep "$delay"
+        done
+      }
+
+      echo "Checking for older active runs of $GITHUB_REPOSITORY/.github/workflows/$workflow on $GITHUB_REF_NAME."
+
+      while true; do
+        older_runs=$(gh_api \
+          "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?branch=$GITHUB_REF_NAME&per_page=100" \
+          --jq '[.workflow_runs[]
+            | select(.conclusion == null)
+            | select(.id != (env.RUN_ID | tonumber))
+            | select(.run_number < (env.RUN_NUMBER | tonumber))
+            | .html_url
+          ] | .[]')
+
+        if [ -z "$older_runs" ]; then
+          echo "No older active runs found."
+          break
+        fi
+
+        echo "Waiting for older run(s):"
+        echo "$older_runs"
+        sleep 10
+      done
